@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+  <meta charset="UTF-8" />
+  <title>2024年台北市各測站PM10箱型圖</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: "Microsoft JhengHei", system-ui, sans-serif;
+      background-color: #ffffff;
+    }
+
+    #boxChart {
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div id="boxChart"></div>
+
+  <!-- ECharts -->
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+  <script>
+    // ⭐ 你的原始 CSV 檔名（要跟 GitHub / 資料夾裡的檔名完全一樣）
+    const csvFile = "3.9_2.2024各測站PM10(原始版).csv";
+
+    // 計算分位數用的函式（0~1，例如 0.25, 0.5, 0.75）
+    function quantile(sortedArr, p) {
+      const n = sortedArr.length;
+      if (n === 0) return NaN;
+      if (n === 1) return sortedArr[0];
+
+      const pos = (n - 1) * p;
+      const lower = Math.floor(pos);
+      const upper = Math.ceil(pos);
+      if (lower === upper) {
+        return sortedArr[lower];
+      } else {
+        const weight = pos - lower;
+        return sortedArr[lower] + (sortedArr[upper] - sortedArr[lower]) * weight;
+      }
+    }
+
+    // 算一個測站的統計量
+    function calcStats(values) {
+      const nums = values
+        .map(v => Number(v))
+        .filter(v => !isNaN(v));
+      nums.sort((a, b) => a - b);
+
+      const n = nums.length;
+      if (!n) return null;
+
+      const min = nums[0];
+      const max = nums[n - 1];
+      const q1 = quantile(nums, 0.25);
+      const q2 = quantile(nums, 0.5);
+      const q3 = quantile(nums, 0.75);
+      const mean = nums.reduce((sum, v) => sum + v, 0) / n;
+
+      return { min, q1, q2, q3, max, mean };
+    }
+
+    // 讀 CSV → 畫圖
+    fetch(csvFile)
+      .then(res => res.text())
+      .then(text => {
+        const cleaned = text.replace(/^\uFEFF/, "");        // 去掉 BOM
+        const lines = cleaned.trim().split(/\r?\n/);
+
+        // 第一行是欄位名稱（測站名稱）
+        const header = lines[0].split(",");
+        const stationNames = header.map(h => h.trim());
+
+        // 建一個 {測站名稱: []} 的物件，專門裝各測站所有 PM10 值
+        const dataByStation = {};
+        stationNames.forEach(name => {
+          dataByStation[name] = [];
+        });
+
+        // 從第 2 行開始，每一行是各測站對應時間點的值
+        for (let i = 1; i < lines.length; i++) {
+          const row = lines[i].split(",");
+          stationNames.forEach((name, idx) => {
+            const v = row[idx];
+            if (v !== undefined && v.trim() !== "" && v.trim() !== "—") {
+              const num = Number(v);
+              if (!isNaN(num)) {
+                dataByStation[name].push(num);
+              }
+            }
+          });
+        }
+
+        // 對每個測站計算箱型圖需要的統計量
+        const categories = [];
+        const boxData = [];   // [min, Q1, median, Q3, max]
+        const meanData = [];  // 平均值（後面用散點表示）
+
+        stationNames.forEach(name => {
+          const values = dataByStation[name];
+          const stats = calcStats(values);
+          if (!stats) return; // 沒資料就跳過
+
+          categories.push(name);
+          boxData.push([stats.min, stats.q1, stats.q2, stats.q3, stats.max]);
+          // ECharts scatter + category x 軸，data 用 [index, 值] 格式
+          meanData.push([categories.length - 1, stats.mean]);
+        });
+
+        drawChart(categories, boxData, meanData);
+      })
+      .catch(err => {
+        console.error("讀取或解析 CSV 發生錯誤：", err);
+      });
+
+    function drawChart(categories, boxData, meanData) {
+      const chartDom = document.getElementById("boxChart");
+      const chart = echarts.init(chartDom);
+
+      const option = {
+        title: {
+          text: "2024年台北市各空氣品質測站PM10箱型圖",
+          left: "center",
+          top: 10,
+          textStyle: {
+            fontSize: 22
+          }
+        },
+        tooltip: {
+          trigger: "axis",
+          axisPointer: {
+            type: "shadow"
+          },
+          formatter: params => {
+            // params 是一個陣列（boxplot + mean scatter）
+            let boxItem = params.find(p => p.seriesType === "boxplot");
+            let meanItem = params.find(p => p.seriesName === "平均值");
+
+            if (!boxItem) return "";
+
+            const name = boxItem.name;
+
+            // ⭐ 這裡改成「拿最後 5 個」當 [min, Q1, median, Q3, max]
+            let v = boxItem.value;
+            if (!Array.isArray(v)) return "";
+
+            const len = v.length;
+            const d = len >= 5 ? v.slice(len - 5) : v;
+            // d[0] = min, d[1] = Q1, d[2] = median, d[3] = Q3, d[4] = max
+
+            let meanText = "";
+            if (meanItem && Array.isArray(meanItem.data)) {
+              const meanVal = meanItem.data[1];
+              meanText = `<br/>平均值：${meanVal.toFixed(1)}`;
+            }
+
+            return [
+              `<b>${name}</b>`,
+              `最小值：${d[0].toFixed(1)}`,
+              `第1四分位數(Q1)：${d[1].toFixed(1)}`,
+              `中位數：${d[2].toFixed(1)}`,
+              `第3四分位數(Q3)：${d[3].toFixed(1)}`,
+              `最大值：${d[4].toFixed(1)}`,
+              meanText
+            ].join("<br/>");
+          }
+        },
+
+        grid: {
+          left: 60,
+          right: 40,
+          top: 70,
+          bottom: 100
+        },
+        xAxis: {
+          type: "category",
+          data: categories,
+          boundaryGap: true,
+          name: "測站",
+          nameLocation: "middle",
+          nameGap: 70,
+          nameTextStyle: {         // ⭐ 軸標題字體大小
+            fontSize: 18
+          },
+          axisLabel: {
+            rotate: 0,    // 測站多的話斜著排
+            fontSize: 16
+          }
+        },
+        yAxis: {
+          type: "value",
+          name: "PM10濃度（μg/m³）",
+          nameLocation: "middle",
+          nameGap: 35,
+          nameTextStyle: {         // ⭐ 軸標題字體大小
+            fontSize: 16
+          }
+        },
+        legend: {
+          top: 40,
+          data: ["PM10分布", "平均值"],
+            textStyle: {
+            fontSize: 16     // ⭐ 圖例字體大小
+          }
+        },
+        series: [
+          {
+            name: "PM10分布",
+            type: "boxplot",
+            data: boxData,
+            itemStyle: {
+              color: "rgba(119,180,132,0.4)",
+              borderColor: "rgba(119,180,132,1)",
+              borderWidth: 2
+            }
+          },
+          {
+            name: "平均值",
+            type: "scatter",
+            data: meanData,         // [xIndex, mean]
+            symbolSize: 14,
+            itemStyle: {
+              color: "#e74c3c"
+            }
+          }
+        ]
+      };
+
+      chart.setOption(option);
+      window.addEventListener("resize", () => chart.resize());
+    }
+  </script>
+</body>
+
+</html>
